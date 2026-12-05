@@ -18,10 +18,12 @@ permissions:
   contents: write
 
 env:
-  # скорость: длительность полного прохода доски в мс (больше = медленнее)
-  SNAKE_DURATION_MS: 18000
+  # темп змейки: миллисекунд на одну клетку (больше = медленнее и спокойнее)
+  SNAKE_PACE_MS: 150
   # сколько квадратиков разбросать по доске
   SNAKE_FOOD: 14
+  # сколько кругов за один цикл анимации (в каждом круге новая раскладка)
+  SNAKE_ROUNDS: 3
 
 jobs:
   build:
@@ -55,8 +57,9 @@ jobs:
           node scripts/generate-snake.mjs \
             --input=snake-input.json \
             --out-dir=dist \
-            --duration="$SNAKE_DURATION_MS" \
-            --food="$SNAKE_FOOD"
+            --pace="$SNAKE_PACE_MS" \
+            --food="$SNAKE_FOOD" \
+            --rounds="$SNAKE_ROUNDS"
 
       - name: Показать результат
         run: ls -la dist

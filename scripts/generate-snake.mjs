@@ -2,16 +2,20 @@
 /**
  * Генерирует SVG-анимацию «змейка собирает квадратики» для профиля GitHub.
  *
- * Механика:
- *  - змейка ползёт «змейкой» по сетке слева-направо, вверх-вниз по столбцам;
- *  - квадратики-еда разбросаны случайно и при каждом запуске лежат в новых местах;
- *  - когда змейка съела все квадратики и уползла за край, анимация начинается заново
- *    (один бесконечный CSS-цикл, еда снова появляется);
- *  - скорость задаётся длительностью полного прохода: --duration=МИЛЛИСЕКУНДЫ.
+ * Как это работает:
+ *  - квадратики-еда разбросаны по доске (по одному в своей вертикальной полосе,
+ *    чтобы они не сбивались в кучу);
+ *  - змейка выезжает слева и едет к ближайшему квадратику, поворачивая на сетке,
+ *    съедает его, затем едет к следующему — как в игре, а не построчным сканером;
+ *  - съев всё, уползает за правый край;
+ *  - за один цикл анимации проигрывается несколько таких «кругов», и в каждом
+ *    круге квадратики лежат в новых местах, после чего всё повторяется.
+ *
+ * Скорость задаётся темпом: --pace=МИЛЛИСЕКУНД_НА_КЛЕТКУ (больше = медленнее).
  *
  * Фон: если передан --input=file.json с днями контрибуций
- * ({ "days": [{ "date": "2026-12-01", "count": 3, "weekday": 1 }, ...] }),
- * сетка раскрашивается как граф контрибуций. Файла нет — фон будет пустой.
+ * ({ "days": [{ "count": 3, "weekday": 1 }, ...] }), сетка раскрашивается как
+ * граф контрибуций. Файла нет — фон остаётся пустым.
  *
  * Зависимостей нет — только Node.js.
  */
@@ -41,17 +45,20 @@ const BOARD_H = ROWS * PITCH - GAP;
 const WIDTH = BOARD_W + PAD * 2;
 const HEIGHT = BOARD_H + PAD * 2;
 
-const duration = Number(arg('duration', 18000));
-// доля цикла в конце, когда доска уже пустая: короткая пауза перед новым кругом
-const holdShare = 0.04;
-const foodCount = Number(arg('food', 14));
-const bodyCells = Number(arg('body', 5));
+const pace = Number(arg('pace', 150)); // мс на одну клетку пути
+const foodCount = Math.max(1, Number(arg('food', 14)));
+const rounds = Math.max(1, Number(arg('rounds', 3))); // кругов за один цикл
+const bodyCells = Math.max(2, Number(arg('body', 5)));
 const outDir = String(arg('out-dir', 'dist'));
 const inputPath = arg('input', null);
 const seed = Number(arg('seed', Date.now() % 2147483647));
 
-if (!Number.isFinite(duration) || duration < 2000) {
-  throw new Error(`--duration должен быть >= 2000 мс, получено: ${duration}`);
+const gapBetweenRounds = 400; // мс пустой доски между кругами
+const tailPause = 500; // мс паузы перед повтором цикла
+const EDGE_EPSILON = 0.05; // % — чтобы соседние стопы keyframes не слиплись
+
+if (!Number.isFinite(pace) || pace < 20) {
+  throw new Error(`--pace должен быть >= 20 мс, получено: ${pace}`);
 }
 
 // ---------------------------------------------------------------- случайность
@@ -71,50 +78,73 @@ const random = (() => {
 
 const center = (c, r) => ({ x: PAD + c * PITCH + CELL / 2, y: PAD + r * PITCH + CELL / 2 });
 const topLeft = (c, r) => ({ x: PAD + c * PITCH, y: PAD + r * PITCH });
+const key = (c, r) => `${c}:${r}`;
 
-// порядок обхода: столбец вниз, следующий вверх, и так далее
-const walk = [];
-for (let c = 0; c < COLS; c++) {
-  for (let i = 0; i < ROWS; i++) {
-    walk.push({ c, r: c % 2 === 0 ? i : ROWS - 1 - i });
+// ---------------------------------------------------------------- еда и маршрут
+
+// по одному квадратику в каждой вертикальной полосе — так они разбросаны по всей доске
+function pickFood() {
+  const picked = [];
+  for (let bucket = 0; bucket < foodCount; bucket += 1) {
+    const from = Math.floor((bucket * COLS) / foodCount);
+    const to = Math.max(from, Math.floor(((bucket + 1) * COLS) / foodCount) - 1);
+    const c = from + Math.floor(random() * (to - from + 1));
+    const r = Math.floor(random() * ROWS);
+    picked.push({ c, r });
   }
-}
-
-// ломаная: вход сверху, обход сетки, выход снизу (хвост и голова прячутся за краем)
-const stub = Math.max(CELL, bodyCells * PITCH);
-const first = center(walk[0].c, walk[0].r);
-const last = center(walk[walk.length - 1].c, walk[walk.length - 1].r);
-const points = [
-  { x: first.x, y: first.y - stub },
-  ...walk.map((cell) => center(cell.c, cell.r)),
-  { x: last.x, y: last.y + stub },
-];
-
-const travel = [0];
-for (let i = 1; i < points.length; i++) {
-  const dx = points[i].x - points[i - 1].x;
-  const dy = points[i].y - points[i - 1].y;
-  travel.push(travel[i - 1] + Math.hypot(dx, dy));
-}
-const total = travel[travel.length - 1];
-
-const pathData = (() => {
-  let d = `M${Math.round(points[0].x)} ${Math.round(points[0].y)}`;
-  for (let i = 1; i < points.length; i++) {
-    d += points[i].x === points[i - 1].x
-      ? `V${Math.round(points[i].y)}`
-      : `H${Math.round(points[i].x)}`;
+  // если полос больше, чем столбцов, добираем добором
+  while (picked.length < foodCount) {
+    picked.push({ c: Math.floor(random() * COLS), r: Math.floor(random() * ROWS) });
   }
-  return d;
-})();
-
-// ---------------------------------------------------------------- еда
-
-const eatenIndexes = new Set();
-while (eatenIndexes.size < Math.min(foodCount, walk.length)) {
-  eatenIndexes.add(Math.floor(random() * walk.length));
+  return picked;
 }
-const food = [...eatenIndexes].sort((a, b) => a - b);
+
+// змейка едет от левого края к ближайшему квадратику, потом к следующему и т.д.
+function buildRoute(food) {
+  const remaining = [...food];
+  const cells = [];
+  const firstSeen = new Map();
+  const push = (cell) => {
+    const id = key(cell.c, cell.r);
+    if (!firstSeen.has(id)) firstSeen.set(id, cells.length);
+    cells.push(cell);
+  };
+
+  let current = { c: -2, r: Math.floor(random() * ROWS) };
+  push(current);
+
+  while (remaining.length) {
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const distance = Math.abs(remaining[i].c - current.c) + Math.abs(remaining[i].r - current.r);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+    const target = remaining.splice(best, 1)[0];
+    let { c, r } = current;
+    while (c !== target.c) {
+      c += Math.sign(target.c - c);
+      push({ c, r });
+    }
+    while (r !== target.r) {
+      r += Math.sign(target.r - r);
+      push({ c, r });
+    }
+    current = target;
+  }
+
+  // уползаем за правый край вместе с хвостом
+  let { c, r } = current;
+  while (c < COLS + bodyCells + 2) {
+    c += 1;
+    push({ c, r });
+  }
+
+  return { cells, firstSeen };
+}
 
 // ---------------------------------------------------------------- фон (контрибуции)
 
@@ -142,6 +172,25 @@ if (contributionDays) {
   });
 }
 
+// ---------------------------------------------------------------- тайминги
+
+const roundPlan = [];
+let clock = 0;
+for (let index = 0; index < rounds; index += 1) {
+  const food = pickFood();
+  const { cells, firstSeen } = buildRoute(food);
+  const steps = cells.length - 1;
+  const duration = steps * pace;
+  roundPlan.push({ food, cells, firstSeen, steps, start: clock, end: clock + duration, duration });
+  clock += duration + gapBetweenRounds;
+}
+const totalMs = clock - gapBetweenRounds + tailPause;
+
+const percent = (value) => {
+  const clamped = Math.min(100, Math.max(0, value));
+  return `${clamped.toFixed(3).replace(/\.?0+$/, '') || '0'}%`;
+};
+
 // ---------------------------------------------------------------- палитры
 
 const PALETTES = {
@@ -163,65 +212,113 @@ const PALETTES = {
 
 // ---------------------------------------------------------------- рендер
 
-const percent = (value) => {
-  const clamped = Math.min(100, Math.max(0, value));
-  return `${clamped.toFixed(3).replace(/\.?0+$/, '') || '0'}%`;
-};
-
-const dashGap = total + 200;
+function pathOf(cells) {
+  let d = `M${Math.round(center(cells[0].c, cells[0].r).x)} ${Math.round(center(cells[0].c, cells[0].r).y)}`;
+  for (let i = 1; i < cells.length; i += 1) {
+    const point = center(cells[i].c, cells[i].r);
+    const previous = center(cells[i - 1].c, cells[i - 1].r);
+    d += point.x === previous.x ? `V${Math.round(point.y)}` : `H${Math.round(point.x)}`;
+  }
+  return d;
+}
 
 function render(palette) {
   const cells = [];
-  for (let week = 0; week < COLS; week++) {
-    for (let weekday = 0; weekday < ROWS; weekday++) {
+  for (let week = 0; week < COLS; week += 1) {
+    for (let weekday = 0; weekday < ROWS; weekday += 1) {
       const level = board[week * ROWS + weekday];
       if (!level) continue;
       const { x, y } = topLeft(week, weekday);
-      cells.push(
-        `<rect class="l${level}" x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="2"/>`,
-      );
+      cells.push(`<rect class="l${level}" x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="2"/>`);
     }
   }
 
-  const squares = [];
   const rules = [];
-  food.forEach((index, number) => {
-    const { c, r } = walk[index];
-    const { x, y } = topLeft(c, r);
-    const eatenAt = (travel[index + 1] / total) * 100 * (1 - holdShare);
-    const gone = Math.min(99.5, eatenAt + 0.7);
-    squares.push(`<rect class="f f${number}" x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="2"/>`);
-    rules.push(
-      `@keyframes f${number}{0%,${percent(eatenAt)}{opacity:1}${percent(gone)},100%{opacity:0}}`,
-    );
-    rules.push(`.f${number}{animation-name:f${number}}`);
-  });
+  const groups = [];
 
-  // Змейка = цепочка сегментов на одной и той же ломаной: каждый сегмент это
-  // короткий штрих, сдвинутый по длине пути ровно на один шаг сетки. Так тело
-  // «ползёт» за головой без пошаговых keyframes.
-  const dashLength = 2;
-  const stopAt = `${percent((1 - holdShare) * 100)}{stroke-dashoffset:`;
-  const segments = [];
-  const segmentRules = [`.s{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:${dashLength} ${dashGap}}`];
-  for (let i = 0; i < bodyCells; i++) {
-    const isHead = i === 0;
-    const start = dashLength + i * PITCH;
-    segments.push(`<path class="s s${i}" d="${pathData}"/>`);
-    segmentRules.push(
-      `.s${i}{stroke:var(--${isHead ? 'head' : 'body'});stroke-width:${isHead ? 13 : 10};animation:p${i} ${duration}ms linear infinite}`,
+  // keyframes из стопов [процент, css]: сортируем, убираем слипшиеся проценты
+  const keyframesOf = (name, stops) => {
+    const sorted = [...stops].sort((a, b) => a[0] - b[0]);
+    const used = new Set();
+    const body = [];
+    for (const [value, css] of sorted) {
+      const label = percent(value);
+      if (used.has(label)) continue;
+      used.add(label);
+      body.push(`${label}{${css}}`);
+    }
+    return `@keyframes ${name}{${body.join('')}}`;
+  };
+
+  roundPlan.forEach((round, r) => {
+    const length = round.steps * PITCH;
+    const dashGap = length + 200;
+    const pStart = (round.start / totalMs) * 100;
+    const pEnd = (round.end / totalMs) * 100;
+    const headDash = 2;
+
+    // до своего круга элемент должен быть строго невидим, а не плавно проявляться
+    const hiddenBefore = round.start > 0 ? [[0, 'opacity:0'], [pStart - EDGE_EPSILON, 'opacity:0']] : [];
+
+    rules.push(
+      keyframesOf(`vis${r}`, [
+        ...hiddenBefore,
+        [pStart, 'opacity:1'],
+        [pEnd, 'opacity:1'],
+        [pEnd + EDGE_EPSILON, 'opacity:0'],
+        [100, 'opacity:0'],
+      ]),
     );
-    segmentRules.push(
-      `@keyframes p${i}{0%{stroke-dashoffset:${start}}${stopAt}${start - total}}100%{stroke-dashoffset:${start - total}}}`,
-    );
-  }
+    rules.push(`.round${r}{animation:vis${r} ${totalMs}ms linear infinite both}`);
+
+    const pieces = [];
+
+    round.food.forEach((cell, k) => {
+      const index = round.firstSeen.get(key(cell.c, cell.r)) ?? 0;
+      const eatenAt = round.start + index * pace;
+      const eatPct = (eatenAt / totalMs) * 100;
+      const { x, y } = topLeft(cell.c, cell.r);
+      pieces.push(`<rect class="food food${r}_${k}" x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="2"/>`);
+      rules.push(
+        keyframesOf(`food${r}_${k}`, [
+          ...hiddenBefore,
+          [pStart, 'opacity:1'],
+          [eatPct, 'opacity:1'],
+          [eatPct + EDGE_EPSILON, 'opacity:0'],
+          [100, 'opacity:0'],
+        ]),
+      );
+      rules.push(`.food${r}_${k}{animation:food${r}_${k} ${totalMs}ms linear infinite both}`);
+    });
+
+    for (let i = 0; i < bodyCells; i += 1) {
+      const isHead = i === 0;
+      const from = i * PITCH;
+      const to = i * PITCH + headDash - length;
+      pieces.push(`<path class="seg seg${r}_${i}" d="${pathOf(round.cells)}"/>`);
+      rules.push(
+        keyframesOf(`seg${r}_${i}`, [
+          [0, `stroke-dashoffset:${from}`],
+          [pStart, `stroke-dashoffset:${from}`],
+          [pEnd, `stroke-dashoffset:${to}`],
+          [100, `stroke-dashoffset:${to}`],
+        ]),
+      );
+      rules.push(
+        `.seg${r}_${i}{stroke:var(--${isHead ? 'head' : 'body'});stroke-width:${isHead ? 13 : 10};` +
+          `stroke-dasharray:${isHead ? headDash : 2} ${dashGap};animation:seg${r}_${i} ${totalMs}ms linear infinite}`,
+      );
+    }
+
+    groups.push(`<g class="round${r}">${pieces.join('')}</g>`);
+  });
 
   const style = [
     `:root{--empty:${palette.empty};--l1:${palette.levels[0]};--l2:${palette.levels[1]};--l3:${palette.levels[2]};--l4:${palette.levels[3]};--food:${palette.food};--body:${palette.body};--head:${palette.head}}`,
     '.l1{fill:var(--l1)}.l2{fill:var(--l2)}.l3{fill:var(--l3)}.l4{fill:var(--l4)}',
-    `.f{fill:var(--food);animation:${duration}ms linear infinite both}`,
+    '.food{fill:var(--food)}',
+    '.seg{fill:none;stroke-linecap:round;stroke-linejoin:round}',
     ...rules,
-    ...segmentRules,
   ].join('');
 
   return [
@@ -232,8 +329,7 @@ function render(palette) {
     `<rect width="${CELL}" height="${CELL}" rx="2" fill="var(--empty)"/></pattern></defs>`,
     `<rect x="${PAD}" y="${PAD}" width="${BOARD_W}" height="${BOARD_H}" fill="url(#board)"/>`,
     ...cells,
-    ...squares,
-    ...segments,
+    ...groups,
     '</svg>',
   ].join('');
 }
@@ -252,5 +348,6 @@ for (const [name, palette] of files) {
 }
 
 console.log(
-  `seed=${seed} duration=${duration}ms food=${food.length} cells=${walk.length} background=${contributionDays ? 'contributions' : 'empty'}`,
+  `seed=${seed} pace=${pace}ms food=${foodCount} rounds=${rounds} total=${(totalMs / 1000).toFixed(1)}s ` +
+    `steps=${roundPlan.map((r) => r.steps).join('/')} background=${contributionDays ? 'contributions' : 'empty'}`,
 );
