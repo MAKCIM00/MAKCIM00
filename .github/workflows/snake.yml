@@ -1,54 +1,44 @@
-
-# GitHub Action for generating a contribution graph with a snake eating your contributions.
-
+# GitHub Action: генерирует «змейку», поедающую клетки контрибуций,
+# и публикует SVG в ветку output (чтобы main не засорялся).
 name: Generate Snake
-
-# Controls when the action will run. This action runs every 6 hours.
 
 on:
   schedule:
-      # every 6 hours
+    # каждые 6 часов
     - cron: "0 */6 * * *"
-
-# This command allows us to run the Action automatically from the Actions tab.
+  # позволяет запустить вручную из вкладки Actions
   workflow_dispatch:
+  # пересобирать при пуше в main
+  push:
+    branches:
+      - main
 
-# The sequence of runs in this workflow:
+# GITHUB_TOKEN должен иметь право пушить в ветку output
+permissions:
+  contents: write
+
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    # Checks repo under $GITHUB_WORKSHOP, so your job can access it
-      - uses: actions/checkout@v2
-
-    # Generates the snake  
-      - uses: Platane/snk@master
+      - name: Generate snake
         id: snake-gif
+        uses: Platane/snk/svg-only@v3
         with:
           github_user_name: MAKCIM00
-          # these next 2 lines generate the files on a branch called "output". This keeps the main branch from cluttering up.
-          gif_out_path: dist/github-contribution-grid-snake.gif
-          svg_out_path: dist/github-contribution-grid-snake.svg
+          outputs: |
+            dist/github-contribution-grid-snake.svg
+            dist/github-contribution-grid-snake-dark.svg?palette=github-dark
 
-     # show the status of the build. Makes it easier for debugging (if there's any issues).
-      - run: git status
+      - name: Show generated files
+        run: git status && ls -la dist
 
-      # Push the changes
-      - name: Push changes
-        uses: ad-m/github-push-action@master
+      - name: Push to output branch
+        uses: crazy-max/ghaction-github-pages@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          branch: master
-          force: true
-
-      - uses: crazy-max/ghaction-github-pages@v2.1.3
-        with:
-          # the output branch we mentioned above
           target_branch: output
           build_dir: dist
         env:

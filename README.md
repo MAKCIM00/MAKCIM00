@@ -22,8 +22,13 @@
 
 <p><img align="center" src="https://github-readme-streak-stats.herokuapp.com/?user=MAKCIM00&" alt="MAKCIM00" /></p>
 
+### 🐍 Змейка по моим контрибуциям
 
-
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MAKCIM00/MAKCIM00/output/github-contribution-grid-snake-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/MAKCIM00/MAKCIM00/output/github-contribution-grid-snake.svg" />
+  <img alt="github contribution grid snake animation" src="https://raw.githubusercontent.com/MAKCIM00/MAKCIM00/output/github-contribution-grid-snake.svg" />
+</picture>
 
 ### Социальные сети
 </a>
