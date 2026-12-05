@@ -1,0 +1,4 @@
+# генерируется workflow-ом, в репозитории не нужен
+dist/
+dist-mock/
+snake-input.json

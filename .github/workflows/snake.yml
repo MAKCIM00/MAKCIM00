@@ -1,14 +1,14 @@
-# GitHub Action: генерирует «змейку», поедающую клетки контрибуций,
-# и публикует SVG в ветку output (чтобы main не засорялся).
+# Генерирует «змейку», которая ползёт по сетке контрибуций и собирает квадратики.
+# Результат (SVG) публикуется в ветку output, откуда его берёт README.
 name: Generate Snake
 
 on:
   schedule:
-    # каждые 6 часов
+    # каждые 6 часов: раскладка квадратиков обновляется
     - cron: "0 */6 * * *"
-  # позволяет запустить вручную из вкладки Actions
+  # запуск вручную из вкладки Actions
   workflow_dispatch:
-  # пересобирать при пуше в main
+  # пересборка при пуше в main
   push:
     branches:
       - main
@@ -17,6 +17,12 @@ on:
 permissions:
   contents: write
 
+env:
+  # скорость: длительность полного прохода доски в мс (больше = медленнее)
+  SNAKE_DURATION_MS: 18000
+  # сколько квадратиков разбросать по доске
+  SNAKE_FOOD: 14
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,19 +30,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Generate snake
-        id: snake-gif
-        uses: Platane/snk/svg-only@v3
+      - name: Node.js
+        uses: actions/setup-node@v4
         with:
-          github_user_name: MAKCIM00
-          outputs: |
-            dist/github-contribution-grid-snake.svg
-            dist/github-contribution-grid-snake-dark.svg?palette=github-dark
+          node-version: 20
 
-      - name: Show generated files
-        run: git status && ls -la dist
+      # Необязательный шаг: раскрашивает сетку как граф контрибуций.
+      # Если GitHub API не ответил, шаг молча падает и фон остаётся пустым.
+      - name: Скачать граф контрибуций
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sS -X POST https://api.github.com/graphql \
+            -H "Authorization: bearer $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"query":"query($login: String!) { user(login: $login) { contributionsCollection { contributionCalendar { weeks { contributionDays { contributionCount weekday } } } } } }","variables":{"login":"${{ github.repository_owner }}"}}' \
+            | jq '{days: [.data.user.contributionsCollection.contributionCalendar.weeks[].contributionDays[] | {count: .contributionCount, weekday}]}' \
+            > snake-input.json
+          echo "дней с активностью: $(jq '[.days[] | select(.count > 0)] | length' snake-input.json)"
 
-      - name: Push to output branch
+      - name: Сгенерировать SVG
+        run: |
+          node scripts/generate-snake.mjs \
+            --input=snake-input.json \
+            --out-dir=dist \
+            --duration="$SNAKE_DURATION_MS" \
+            --food="$SNAKE_FOOD"
+
+      - name: Показать результат
+        run: ls -la dist
+
+      - name: Опубликовать в ветку output
         uses: crazy-max/ghaction-github-pages@v4
         with:
           target_branch: output
